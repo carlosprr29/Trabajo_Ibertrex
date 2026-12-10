@@ -1,0 +1,25 @@
+#!/usr/sbin/nft -f
+# Firewall de sede (P7, apartado 5.2, ejercicio 1): la LAN sale hacia fuera,
+# desde fuera no se puede iniciar ninguna conexión hacia la sede.
+# Interfaces (renombradas por lab-init): wan, lan.
+
+table inet filtro
+delete table inet filtro
+
+table inet filtro {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        iifname "lan" accept                       # administración desde la LAN
+        icmp type echo-request limit rate 5/second accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lan" oifname "wan" accept         # solo LAN -> exterior
+        counter comment "descartado por politica"
+    }
+}

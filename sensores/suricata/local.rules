@@ -1,0 +1,8 @@
+# Reglas propias de Ibertex. HOME_NET = 192.168.0.0/16 (ver run-suricata.sh).
+# Escaneo TCP: 20 SYN desde el mismo origen en 10 s. priority:1 => severidad 1
+# (la usan CrowdSec y fail2ban para decidir el bloqueo).
+alert tcp any any -> $HOME_NET any (msg:"IBERTEX - Posible escaneo TCP (SYN)"; flags:S,12; flow:stateless; threshold:type both, track by_src, count 20, seconds 10; classtype:attempted-recon; priority:1; sid:1000001; rev:2;)
+# Escaneo UDP: 30 datagramas desde el mismo origen en 10 s (aproximación por volumen).
+alert udp any any -> $HOME_NET any (msg:"IBERTEX - Posible escaneo UDP"; flow:stateless; threshold:type both, track by_src, count 30, seconds 10; classtype:attempted-recon; priority:2; sid:1000002; rev:1;)
+# Sondeo SIP (scripts NSE de la P7, ejercicio 5.2.7)
+alert udp any any -> $HOME_NET 5060 (msg:"IBERTEX - Sondeo SIP OPTIONS"; content:"OPTIONS sip:"; depth:12; classtype:attempted-recon; priority:2; sid:1000003; rev:1;)

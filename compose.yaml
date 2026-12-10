@@ -1,0 +1,334 @@
+# Laboratorio Ibertex Logística · Trabajo 5 (NDR)
+# Topología: P7 apartado 5 reducida, con su direccionamiento original.
+#   Sede 1 (sede central)  WAN 192.168.40.0/24  LAN 192.168.50.0/24
+#   Sede 2 (delegación)    WAN 192.168.60.0/24  LAN 192.168.70.0/24
+#   ISP (un único router)  hacia el CPD 192.168.30.0/24
+#   CPD: frontend/DMZ 192.168.20.0/24, enlace 192.168.10.0/24, backend 192.168.11.0/24
+#   Internet (TEST-NET-1)  192.0.2.0/24, con el servidor C2 del beaconing
+#
+# Perfiles:  (sin perfil) topología · ndr Zeek+Suricata · rita · crowdsec · fail2ban
+# Por defecto .env activa COMPOSE_PROFILES=ndr.
+
+name: ibertex
+
+x-equipo: &equipo
+  image: ibertex/equipo:2.0
+  build: { context: ., dockerfile: docker/Dockerfile, target: equipo }
+  cap_add: [NET_ADMIN, NET_RAW]
+  volumes:
+    - ./red/nft:/lab/nft:ro
+    - ./scripts:/lab/scripts:ro
+    - ./datos:/lab/datos
+  healthcheck:
+    test: ["CMD", "test", "-f", "/run/lab-listo"]
+    interval: 2s
+    retries: 30
+  restart: unless-stopped
+
+x-router: &router
+  <<: *equipo
+  sysctls:
+    net.ipv4.ip_forward: "1"
+    net.ipv4.conf.all.rp_filter: "0"
+
+x-sensor: &sensor
+  network_mode: "service:fw-dc"
+  cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
+  depends_on:
+    fw-dc: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+
+  # ------------------------------------------------------------------ ISP
+  isp:
+    <<: *router
+    container_name: ibertex-isp
+    hostname: isp
+    environment:
+      IFACES: "sede1=192.168.40.1 sede2=192.168.60.1 cpd=192.168.30.1"
+      ROUTES: >-
+        192.168.50.0/24 via 192.168.40.2;192.168.70.0/24 via 192.168.60.2;
+        192.168.20.0/24 via 192.168.30.2;192.168.10.0/24 via 192.168.30.2;
+        192.168.11.0/24 via 192.168.30.2;default via 192.168.30.2
+    networks:
+      wan-sede1: { ipv4_address: 192.168.40.1 }
+      wan-sede2: { ipv4_address: 192.168.60.1 }
+      wan-cpd:   { ipv4_address: 192.168.30.1 }
+
+  # --------------------------------------------------------------- SEDE 1
+  fw-sede1:
+    <<: *router
+    container_name: ibertex-fw-sede1
+    hostname: fw-sede1
+    environment:
+      IFACES: "wan=192.168.40.2 lan=192.168.50.1"
+      ROUTES: "default via 192.168.40.1"
+      NFT: /lab/nft/fw-sede.nft
+      NAT_PAT: ${NAT_PAT:-0}
+    networks:
+      wan-sede1: { ipv4_address: 192.168.40.2 }
+      lan-sede1: { ipv4_address: 192.168.50.1 }
+
+  cliente-sede1:
+    <<: *equipo
+    container_name: ibertex-cliente-sede1
+    hostname: cliente-sede1
+    environment:
+      ROUTES: "default via 192.168.50.1"
+      SEDE: sede1
+    command: ["/lab/scripts/trafico-legitimo.sh"]
+    extra_hosts: ["sede1:192.168.20.10"]
+    depends_on: { fw-sede1: { condition: service_healthy } }
+    networks:
+      lan-sede1: { ipv4_address: 192.168.50.10 }
+
+  atacante:
+    <<: *equipo
+    container_name: ibertex-atacante
+    hostname: atacante
+    environment:
+      ROUTES: "default via 192.168.50.1"
+    depends_on: { fw-sede1: { condition: service_healthy } }
+    networks:
+      lan-sede1: { ipv4_address: 192.168.50.11 }
+
+  # --------------------------------------------------------------- SEDE 2
+  fw-sede2:
+    <<: *router
+    container_name: ibertex-fw-sede2
+    hostname: fw-sede2
+    environment:
+      IFACES: "wan=192.168.60.2 lan=192.168.70.1"
+      ROUTES: "default via 192.168.60.1"
+      NFT: /lab/nft/fw-sede.nft
+      NAT_PAT: ${NAT_PAT:-0}
+    networks:
+      wan-sede2: { ipv4_address: 192.168.60.2 }
+      lan-sede2: { ipv4_address: 192.168.70.1 }
+
+  cliente-sede2:
+    <<: *equipo
+    container_name: ibertex-cliente-sede2
+    hostname: cliente-sede2
+    environment:
+      ROUTES: "default via 192.168.70.1"
+      SEDE: sede2
+    command: ["/lab/scripts/trafico-legitimo.sh"]
+    extra_hosts: ["sede2:192.168.20.10"]
+    depends_on: { fw-sede2: { condition: service_healthy } }
+    networks:
+      lan-sede2: { ipv4_address: 192.168.70.10 }
+
+  beacon:
+    <<: *equipo
+    container_name: ibertex-beacon
+    hostname: pc-contabilidad
+    environment:
+      ROUTES: "default via 192.168.70.1"
+      BEACON_INTERVAL: ${BEACON_INTERVAL:-10}
+      BEACON_JITTER: ${BEACON_JITTER:-2}
+    command: ["/lab/scripts/beacon.sh"]
+    depends_on: { fw-sede2: { condition: service_healthy } }
+    networks:
+      lan-sede2: { ipv4_address: 192.168.70.11 }
+
+  # ------------------------------------------------------------------ CPD
+  fw-dc:
+    <<: *router
+    image: ibertex/fw:2.0
+    build: { context: ., dockerfile: docker/Dockerfile, target: fw }
+    container_name: ibertex-fw-dc
+    hostname: fw-dc
+    environment:
+      IFACES: >-
+        wan=192.168.30.2 frontend=192.168.20.1 enlace=192.168.10.1
+        inet=192.0.2.1 gestion=172.31.255.2
+      ROUTES: "192.168.0.0/16 via 192.168.30.1;192.168.11.0/24 via 192.168.10.2"
+      NFT: /lab/nft/fw-dc.nft
+    networks:
+      wan-cpd:   { ipv4_address: 192.168.30.2 }
+      frontend:  { ipv4_address: 192.168.20.1 }
+      enlace-bk: { ipv4_address: 192.168.10.1 }
+      internet:  { ipv4_address: 192.0.2.1 }
+      gestion:   { ipv4_address: 172.31.255.2 }
+
+  apache:
+    <<: *equipo
+    image: ibertex/web:2.0
+    build: { context: ., dockerfile: docker/Dockerfile, target: web }
+    container_name: ibertex-apache
+    hostname: apache
+    environment:
+      ROUTES: "default via 192.168.20.1"
+    command: ["apache2ctl", "-D", "FOREGROUND"]
+    depends_on: { fw-dc: { condition: service_healthy } }
+    networks:
+      frontend: { ipv4_address: 192.168.20.10 }
+
+  fw-backend:
+    <<: *router
+    container_name: ibertex-fw-backend
+    hostname: fw-backend
+    environment:
+      IFACES: "enlace=192.168.10.2 lan=192.168.11.1"
+      ROUTES: "default via 192.168.10.1"
+      NFT: /lab/nft/fw-backend.nft
+    networks:
+      enlace-bk: { ipv4_address: 192.168.10.2 }
+      backend:   { ipv4_address: 192.168.11.1 }
+
+  mysql:
+    <<: *equipo
+    image: ibertex/db:2.0
+    build: { context: ., dockerfile: docker/Dockerfile, target: db }
+    container_name: ibertex-mysql
+    hostname: mysql
+    environment:
+      ROUTES: "default via 192.168.11.1"
+    command: ["/usr/local/bin/arranque-db"]
+    depends_on: { fw-backend: { condition: service_healthy } }
+    networks:
+      backend: { ipv4_address: 192.168.11.2 }
+
+  # ------------------------------------------------------------- INTERNET
+  c2:
+    <<: *equipo
+    container_name: ibertex-c2
+    hostname: c2
+    command: ["python3", "-m", "http.server", "80", "--directory", "/srv/c2"]
+    volumes:
+      - ./servicios/c2:/srv/c2:ro
+    networks:
+      internet: { ipv4_address: 192.0.2.100 }
+
+  # --------------------------------------------- SENSORES (perfil "ndr")
+  # Comparten el espacio de red de fw-dc y escuchan en su interfaz "wan":
+  # ven todo lo que entra al CPD o sale a Internet desde las sedes.
+  zeek:
+    <<: *sensor
+    profiles: [ndr]
+    image: zeek/zeek:${ZEEK_TAG:-lts}
+    container_name: ibertex-zeek
+    entrypoint: ["/bin/sh", "/config/run-zeek.sh"]
+    volumes:
+      - ./sensores/zeek:/config:ro
+      - ./datos/zeek:/logs
+
+  suricata:
+    <<: *sensor
+    profiles: [ndr]
+    image: jasonish/suricata:${SURICATA_TAG:-8.0}
+    container_name: ibertex-suricata
+    entrypoint: ["/bin/sh", "/config/run-suricata.sh"]
+    volumes:
+      - ./sensores/suricata/run-suricata.sh:/config/run-suricata.sh:ro
+      - ./sensores/suricata/local.rules:/etc/suricata/rules/local.rules:ro
+      - ./datos/suricata:/var/log/suricata
+
+  # ------------------------------------------------------ RITA (perfil "rita")
+  clickhouse:
+    profiles: [rita]
+    image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-24.1.6}
+    container_name: ibertex-rita-clickhouse
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 3s
+      retries: 30
+    ulimits:
+      nofile: { soft: 131070, hard: 131070 }
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - ./rita/config.xml:/etc/clickhouse-server/users.d/custom_config.xml:ro
+      - ./rita/timezone.xml:/etc/clickhouse-server/config.d/timezone.xml:ro
+    networks:
+      rita: { aliases: [db] }
+
+  rita:
+    profiles: [rita]
+    image: ghcr.io/activecm/rita:${RITA_VERSION:-v5.1.2}
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    environment:
+      DB_ADDRESS: db:9000
+      TERM: xterm-256color
+    volumes:
+      - ./rita/config.hjson:/config.hjson:ro
+      - ./rita/http_extensions_list.csv:/etc/rita/http_extensions_list.csv:ro
+      - ./rita/threat_intel_feeds:/etc/rita/threat_intel_feeds:ro
+      - ./rita/rita.env:/.env:ro
+      - ./datos/zeek:/logs:ro
+    networks: [rita]
+
+  # ---------------------------------------------- CROWDSEC (perfil "crowdsec")
+  # Agente + API local. La API central (CAPI) está desactivada: el laboratorio
+  # no envía señales a CrowdSec ni descarga la blocklist comunitaria.
+  crowdsec:
+    profiles: [crowdsec]
+    image: crowdsecurity/crowdsec:${CROWDSEC_TAG:-latest}
+    container_name: ibertex-crowdsec
+    environment:
+      COLLECTIONS: "crowdsecurity/suricata"
+      DISABLE_ONLINE_API: "true"
+      BOUNCER_KEY_fw_dc: ${CROWDSEC_BOUNCER_KEY:?define CROWDSEC_BOUNCER_KEY en .env}
+    volumes:
+      - ./respuesta/crowdsec/acquis.yaml:/etc/crowdsec/acquis.d/suricata.yaml:ro
+      - ./datos/suricata:/var/log/suricata:ro
+      - crowdsec-db:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+    networks:
+      gestion: { ipv4_address: 172.31.255.10 }
+      hub: {}
+
+  crowdsec-bouncer:
+    <<: *sensor
+    profiles: [crowdsec]
+    image: ibertex/fw:2.0
+    container_name: ibertex-crowdsec-bouncer
+    entrypoint: ["/bin/sh", "/config/run-bouncer.sh"]
+    environment:
+      CROWDSEC_BOUNCER_KEY: ${CROWDSEC_BOUNCER_KEY}
+    volumes:
+      - ./respuesta/crowdsec:/config:ro
+    depends_on:
+      fw-dc: { condition: service_healthy }
+      crowdsec: { condition: service_started }
+
+  # ---------------------------------------------- FAIL2BAN (perfil "fail2ban")
+  fail2ban:
+    <<: *sensor
+    profiles: [fail2ban]
+    image: ibertex/fw:2.0
+    container_name: ibertex-fail2ban
+    entrypoint: ["/bin/sh", "-c", "mkdir -p /run/fail2ban && exec fail2ban-server -f -x --logtarget=stdout"]
+    volumes:
+      - ./respuesta/fail2ban/jail.local:/etc/fail2ban/jail.local:ro
+      - ./respuesta/fail2ban/filter.d/suricata-ibertex.conf:/etc/fail2ban/filter.d/suricata-ibertex.conf:ro
+      - ./respuesta/fail2ban/action.d/nftables-forward.conf:/etc/fail2ban/action.d/nftables-forward.conf:ro
+      - ./datos/suricata:/var/log/suricata:ro
+
+# ----------------------------------------------------------------- REDES
+# Todas las redes del laboratorio son internas (sin salida a Internet real).
+# La IP .254 de cada red es la del bridge del host; ningún equipo la usa.
+x-red: &red
+  driver: bridge
+  internal: true
+
+networks:
+  lan-sede1: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-lan-sede1, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.50.0/24, gateway: 192.168.50.254 }] } }
+  wan-sede1: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-wan-sede1, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.40.0/24, gateway: 192.168.40.254 }] } }
+  lan-sede2: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-lan-sede2, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.70.0/24, gateway: 192.168.70.254 }] } }
+  wan-sede2: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-wan-sede2, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.60.0/24, gateway: 192.168.60.254 }] } }
+  wan-cpd:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-wan-cpd, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 192.168.30.0/24, gateway: 192.168.30.254 }] } }
+  frontend:  { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-frontend, com.docker.network.bridge.inhibit_ipv4: "true" },  ipam: { config: [{ subnet: 192.168.20.0/24, gateway: 192.168.20.254 }] } }
+  enlace-bk: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-enlace-bk, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.10.0/24, gateway: 192.168.10.254 }] } }
+  backend:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-backend, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 192.168.11.0/24, gateway: 192.168.11.254 }] } }
+  internet:  { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-internet, com.docker.network.bridge.inhibit_ipv4: "true" },  ipam: { config: [{ subnet: 192.0.2.0/24,    gateway: 192.0.2.254 }] } }
+  gestion:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-gestion, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 172.31.255.0/24, gateway: 172.31.255.254 }] } }
+  rita:      { driver: bridge, internal: true }
+  hub:       { driver: bridge }   # solo CrowdSec: descarga de colecciones del hub
+
+volumes:
+  clickhouse:
+  crowdsec-db:
+  crowdsec-config:

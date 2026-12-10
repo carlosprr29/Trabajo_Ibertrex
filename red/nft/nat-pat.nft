@@ -1,0 +1,14 @@
+#!/usr/sbin/nft -f
+# P7, apartado 5.2, ejercicio 4: la sede sale con la IP del firewall (NAT PAT).
+# Se activa con NAT_PAT=1 en .env. OJO: el sensor del CPD dejará de ver la IP
+# real del equipo de la sede (verá la IP WAN del firewall). Es parte del análisis.
+
+table ip nat
+delete table ip nat
+
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "wan" masquerade
+    }
+}

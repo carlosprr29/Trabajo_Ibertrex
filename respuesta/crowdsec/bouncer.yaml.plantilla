@@ -1,0 +1,26 @@
+# Bouncer nftables de CrowdSec. Se ejecuta en el espacio de red de fw-dc,
+# así que bloquea tanto el tráfico dirigido al firewall (input) como el que
+# lo atraviesa (forward): el atacante de Ibertex es interno y va de la Sede 1
+# a la DMZ, por lo que el bloqueo útil es el de forward.
+mode: nftables
+update_frequency: 5s
+log_mode: stdout
+log_level: info
+api_url: http://172.31.255.10:8080/
+api_key: __BOUNCER_KEY__
+insecure_skip_verify: false
+disable_ipv6: true
+deny_action: DROP
+deny_log: false
+nftables:
+  ipv4:
+    enabled: true
+    set-only: false
+    table: crowdsec
+    chain: crowdsec-chain
+    priority: -10
+  ipv6:
+    enabled: false
+nftables_hooks:
+  - input
+  - forward
