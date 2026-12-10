@@ -12,8 +12,8 @@
 name: ibertex
 
 x-equipo: &equipo
+  # La imagen se construye solo en el servicio "isp"; el resto la reutiliza.
   image: ibertex/equipo:2.0
-  build: { context: ., dockerfile: docker/Dockerfile, target: equipo }
   cap_add: [NET_ADMIN, NET_RAW]
   volumes:
     - ./red/nft:/lab/nft:ro
@@ -21,8 +21,9 @@ x-equipo: &equipo
     - ./datos:/lab/datos
   healthcheck:
     test: ["CMD", "test", "-f", "/run/lab-listo"]
-    interval: 2s
-    retries: 30
+    start_period: 60s
+    start_interval: 1s
+    interval: 30s
   restart: unless-stopped
 
 x-router: &router
@@ -30,6 +31,9 @@ x-router: &router
   sysctls:
     net.ipv4.ip_forward: "1"
     net.ipv4.conf.all.rp_filter: "0"
+  # Los routers no arrancan hasta que el host permite el tránsito entre redes.
+  depends_on:
+    preparar-host: { condition: service_completed_successfully }
 
 x-sensor: &sensor
   network_mode: "service:fw-dc"
@@ -40,9 +44,41 @@ x-sensor: &sensor
 
 services:
 
+  # ------------------------------------------------------- AJUSTE DEL HOST
+  # Las redes son "internal": Docker añade en el host (cadena DOCKER-INTERNAL)
+  # reglas que descartan los paquetes con origen o destino en otra subred. Si
+  # br_netfilter está cargado, eso rompe el enrutamiento entre sedes, que hacen
+  # los propios contenedores. Este contenedor de un solo uso añade en
+  # DOCKER-USER una regla que acepta SOLO el tráfico entre bridges ibx-*.
+  # No abre nada hacia el host ni hacia Internet. Usa el mismo backend de
+  # iptables que el host (nft o legacy) y es idempotente.
+  # Se quita a mano con:
+  #   sudo iptables -D DOCKER-USER -i ibx-+ -o ibx-+ -m comment --comment ibertex-lab -j ACCEPT
+  preparar-host:
+    image: ibertex/fw:2.0
+    container_name: ibertex-preparar-host
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        R="-i ibx-+ -o ibx-+ -m comment --comment ibertex-lab -j ACCEPT"
+        for ipt in iptables-nft iptables-legacy; do
+          if $$ipt -w -n -L DOCKER-USER >/dev/null 2>&1; then
+            $$ipt -w -C DOCKER-USER $$R 2>/dev/null || $$ipt -w -I DOCKER-USER $$R
+            echo "[preparar-host] regla ibertex-lab presente en DOCKER-USER ($$ipt)"
+            exit 0
+          fi
+        done
+        echo "[preparar-host] ERROR: el host no tiene la cadena DOCKER-USER"
+        exit 1
+
   # ------------------------------------------------------------------ ISP
   isp:
     <<: *router
+    build: { context: ., dockerfile: docker/Dockerfile, target: equipo }
     container_name: ibertex-isp
     hostname: isp
     environment:
@@ -255,7 +291,6 @@ services:
     volumes:
       - ./rita/config.hjson:/config.hjson:ro
       - ./rita/http_extensions_list.csv:/etc/rita/http_extensions_list.csv:ro
-      - ./rita/threat_intel_feeds:/etc/rita/threat_intel_feeds:ro
       - ./rita/rita.env:/.env:ro
       - ./datos/zeek:/logs:ro
     networks: [rita]

@@ -6,17 +6,14 @@ TODOS = COMPOSE_PROFILES=ndr,rita,crowdsec,fail2ban
 
 .PHONY: up down estado test escaneo rita crowdsec fail2ban decisiones captura logs limpiar
 
-up:            ## Topología + Zeek + Suricata
-	$(SUDO) ./scripts/preparar-host.sh
+up:            ## Topología + Zeek + Suricata (equivale a: docker compose up -d --build)
 	$(DC) up -d --build
 	@echo "Comprueba con: make estado && make test"
 
 crowdsec:      ## Topología + sensores + CrowdSec y su bouncer nftables
-	$(SUDO) ./scripts/preparar-host.sh
 	COMPOSE_PROFILES=ndr,crowdsec $(DC) up -d --build
 
 fail2ban:      ## Topología + sensores + fail2ban (alternativa a CrowdSec)
-	$(SUDO) ./scripts/preparar-host.sh
 	COMPOSE_PROFILES=ndr,fail2ban $(DC) up -d --build
 
 estado:
@@ -50,4 +47,4 @@ down:
 limpiar:       ## Borra contenedores, volúmenes, datos generados y la regla del host
 	$(TODOS) $(DC) down -v
 	$(SUDO) ./scripts/limpiar-datos.sh
-	$(SUDO) ./scripts/preparar-host.sh --quitar
+	-$(SUDO) iptables -D DOCKER-USER -i ibx-+ -o ibx-+ -m comment --comment ibertex-lab -j ACCEPT

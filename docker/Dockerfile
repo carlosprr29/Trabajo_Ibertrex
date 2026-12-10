@@ -18,11 +18,12 @@ CMD ["sleep", "infinity"]
 
 # ---------------------------------------------------------------------------
 FROM equipo AS fw
-# fail2ban desde Debian. El bouncer de CrowdSec, desde el repositorio oficial
-# de CrowdSec: solo se extrae el binario del paquete (sin ejecutar postinst,
-# que espera systemd).
+# fail2ban desde Debian. iptables lo usa el servicio "preparar-host" para
+# añadir la regla del laboratorio en el host. El bouncer de CrowdSec, desde el
+# repositorio oficial de CrowdSec: solo se extrae el binario del paquete (sin
+# ejecutar postinst, que espera systemd).
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends fail2ban gnupg && \
+    apt-get install -y --no-install-recommends fail2ban gnupg iptables && \
     curl -fsSL https://install.crowdsec.net | sh && \
     cd /tmp && apt-get download crowdsec-firewall-bouncer-nftables && \
     dpkg-deb -x crowdsec-firewall-bouncer-nftables_*.deb /tmp/cfb && \

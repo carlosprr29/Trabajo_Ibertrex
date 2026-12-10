@@ -42,17 +42,17 @@ Laboratorio reproducible en Docker para el **Trabajo 5 (Detección y respuesta d
 - Kali Linux (o cualquier Linux) con Docker Engine y el plugin Compose v2.
 - Conexión a Internet **solo durante la construcción** de las imágenes y la primera descarga del hub de CrowdSec.
 - RAM orientativa: unos 2 GB para la topología con los sensores, y unos 2 GB más con RITA y ClickHouse.
-- Permisos de root para un único ajuste del host (ver más abajo).
+- Usuario con permiso para usar Docker (grupo `docker`). No hace falta `sudo`.
 
 ## 3. Despliegue (un solo comando)
 
 ```bash
-make up          # = sudo ./scripts/preparar-host.sh && docker compose up -d --build
-make estado      # todos los equipos deben aparecer como "healthy"
-make test        # matriz de 11 accesos permitidos y denegados
+docker compose up -d --build
 ```
 
-`scripts/preparar-host.sh` añade **una única regla** en la cadena `DOCKER-USER` del host. Esa regla acepta el tráfico que entra y sale por los bridges del laboratorio (prefijo `ibx-`). Sin ella, si el módulo `br_netfilter` está cargado, las reglas `DOCKER-INTERNAL` de Docker descartan los paquetes enrutados entre subredes y las sedes no se ven entre sí. La regla no abre nada hacia el host ni hacia Internet. Se quita con `make limpiar` o con `sudo ./scripts/preparar-host.sh --quitar`.
+Con eso se construyen las imágenes, se crean las redes y arrancan la topología y los sensores (perfil `ndr`, activo por defecto en `.env`). Para comprobarlo: `docker compose ps` (todos los equipos deben aparecer como `healthy`) y `./tests/conectividad.sh` (matriz de accesos permitidos y denegados).
+
+El primer servicio que arranca, `preparar-host`, es un contenedor de un solo uso que añade **una única regla** en la cadena `DOCKER-USER` del host. Esa regla acepta el tráfico que entra y sale por los bridges del laboratorio (prefijo `ibx-`). Sin ella, si el módulo `br_netfilter` está cargado, las reglas `DOCKER-INTERNAL` de Docker descartan los paquetes enrutados entre subredes y las sedes no se ven entre sí. La regla no abre nada hacia el host ni hacia Internet y desaparece al reiniciar el host. Para quitarla antes: `sudo iptables -D DOCKER-USER -i ibx-+ -o ibx-+ -m comment --comment ibertex-lab -j ACCEPT`.
 
 Las redes del laboratorio son `internal` y tienen `inhibit_ipv4`: el host no tiene IP en ellas, no forma parte del laboratorio y no hay salida real a Internet.
 
