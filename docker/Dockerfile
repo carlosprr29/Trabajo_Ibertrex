@@ -2,7 +2,6 @@
 #   equipo : clientes, atacante, beacon, routers y C2
 #   fw     : firewalls (nftables) + bouncer de CrowdSec + fail2ban
 #   web    : Apache con un virtualhost por sede (P7, apartado 5.1)
-#   db     : MariaDB del backend (P7: solo acepta conexiones desde Apache)
 
 FROM debian:bookworm-slim AS equipo
 ENV DEBIAN_FRONTEND=noninteractive
@@ -34,20 +33,10 @@ RUN apt-get update && \
 # ---------------------------------------------------------------------------
 FROM equipo AS web
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends apache2 mariadb-client && \
+    apt-get install -y --no-install-recommends apache2 && \
     rm -rf /var/lib/apt/lists/*
 COPY servicios/web/sedes.conf /etc/apache2/sites-available/sedes.conf
 RUN a2ensite sedes && \
     for s in sede1 sede2; do mkdir -p /var/www/$s && \
       echo "<h1>Ibertex - intranet $s</h1>" > /var/www/$s/index.html; done
 CMD ["apache2ctl", "-D", "FOREGROUND"]
-
-# ---------------------------------------------------------------------------
-FROM equipo AS db
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends mariadb-server && \
-    rm -rf /var/lib/apt/lists/*
-COPY servicios/db/arranque-db.sh /usr/local/bin/arranque-db
-COPY servicios/db/init.sql /docker/init.sql
-RUN chmod +x /usr/local/bin/arranque-db
-CMD ["/usr/local/bin/arranque-db"]

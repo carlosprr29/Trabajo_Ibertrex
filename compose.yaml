@@ -3,7 +3,7 @@
 #   Sede 1 (sede central)  WAN 192.168.40.0/24  LAN 192.168.50.0/24
 #   Sede 2 (delegación)    WAN 192.168.60.0/24  LAN 192.168.70.0/24
 #   ISP (un único router)  hacia el CPD 192.168.30.0/24
-#   CPD: frontend/DMZ 192.168.20.0/24, enlace 192.168.10.0/24, backend 192.168.11.0/24
+#   CPD: DMZ (frontend) 192.168.20.0/24 con web (Apache .10) y VoIP (Asterisk .11)
 #   Internet (TEST-NET-1)  192.0.2.0/24, con el servidor C2 del beaconing
 #
 # Perfiles:  (sin perfil) topología · ndr Zeek+Suricata · rita · crowdsec · fail2ban
@@ -85,8 +85,7 @@ services:
       IFACES: "sede1=192.168.40.1 sede2=192.168.60.1 cpd=192.168.30.1"
       ROUTES: >-
         192.168.50.0/24 via 192.168.40.2;192.168.70.0/24 via 192.168.60.2;
-        192.168.20.0/24 via 192.168.30.2;192.168.10.0/24 via 192.168.30.2;
-        192.168.11.0/24 via 192.168.30.2;default via 192.168.30.2
+        192.168.20.0/24 via 192.168.30.2;default via 192.168.30.2
     networks:
       wan-sede1: { ipv4_address: 192.168.40.1 }
       wan-sede2: { ipv4_address: 192.168.60.1 }
@@ -178,14 +177,13 @@ services:
     hostname: fw-dc
     environment:
       IFACES: >-
-        wan=192.168.30.2 frontend=192.168.20.1 enlace=192.168.10.1
-        inet=192.0.2.1 gestion=172.31.255.2
-      ROUTES: "192.168.0.0/16 via 192.168.30.1;192.168.11.0/24 via 192.168.10.2"
+        wan=192.168.30.2 frontend=192.168.20.1 inet=192.0.2.1
+        gestion=172.31.255.2
+      ROUTES: "192.168.0.0/16 via 192.168.30.1"
       NFT: /lab/nft/fw-dc.nft
     networks:
       wan-cpd:   { ipv4_address: 192.168.30.2 }
       frontend:  { ipv4_address: 192.168.20.1 }
-      enlace-bk: { ipv4_address: 192.168.10.1 }
       internet:  { ipv4_address: 192.0.2.1 }
       gestion:   { ipv4_address: 172.31.255.2 }
 
@@ -198,40 +196,51 @@ services:
     environment:
       ROUTES: "default via 192.168.20.1"
     command: ["apache2ctl", "-D", "FOREGROUND"]
+    # healthy = lab-init terminado Y Apache respondiendo
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /run/lab-listo && curl -sf -o /dev/null http://127.0.0.1/"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 30s
     depends_on: { fw-dc: { condition: service_healthy } }
     networks:
       frontend: { ipv4_address: 192.168.20.10 }
 
-  fw-backend:
-    <<: *router
-    container_name: ibertex-fw-backend
-    hostname: fw-backend
-    environment:
-      IFACES: "enlace=192.168.10.2 lan=192.168.11.1"
-      ROUTES: "default via 192.168.10.1"
-      NFT: /lab/nft/fw-backend.nft
+  # VoIP de la DMZ (diapositiva del caso Ibertex: "DMZ Web · VoIP").
+  # Asterisk no está en Debian 12, así que se usa la imagen de la comunidad
+  # andrius/asterisk (Alpine). Una extensión (100), SIP por UDP y TCP 5060.
+  voip:
+    image: andrius/asterisk:${ASTERISK_TAG:-20.20.1-alpine-3.24}
+    container_name: ibertex-voip
+    hostname: voip
+    cap_add: [NET_ADMIN]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ip route replace default via 192.168.20.1
+        exec asterisk -f -vvv
+    volumes:
+      - ./servicios/voip/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./servicios/voip/extensions.conf:/etc/asterisk/extensions.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'core show uptime' | grep -q uptime"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 30s
+    restart: unless-stopped
+    depends_on: { fw-dc: { condition: service_healthy } }
     networks:
-      enlace-bk: { ipv4_address: 192.168.10.2 }
-      backend:   { ipv4_address: 192.168.11.1 }
-
-  mysql:
-    <<: *equipo
-    image: ibertex/db:2.0
-    build: { context: ., dockerfile: docker/Dockerfile, target: db }
-    container_name: ibertex-mysql
-    hostname: mysql
-    environment:
-      ROUTES: "default via 192.168.11.1"
-    command: ["/usr/local/bin/arranque-db"]
-    depends_on: { fw-backend: { condition: service_healthy } }
-    networks:
-      backend: { ipv4_address: 192.168.11.2 }
+      frontend: { ipv4_address: 192.168.20.11 }
 
   # ------------------------------------------------------------- INTERNET
   c2:
     <<: *equipo
     container_name: ibertex-c2
     hostname: c2
+    environment:
+      # Ruta hacia la IP pública de Ibertex: así las pruebas "Internet -> ..."
+      # llegan al firewall y es él quien las descarta (no la falta de ruta).
+      ROUTES: "default via 192.0.2.1"
     command: ["python3", "-m", "http.server", "80", "--directory", "/srv/c2"]
     volumes:
       - ./servicios/c2:/srv/c2:ro
@@ -356,8 +365,6 @@ networks:
   wan-sede2: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-wan-sede2, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.60.0/24, gateway: 192.168.60.254 }] } }
   wan-cpd:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-wan-cpd, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 192.168.30.0/24, gateway: 192.168.30.254 }] } }
   frontend:  { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-frontend, com.docker.network.bridge.inhibit_ipv4: "true" },  ipam: { config: [{ subnet: 192.168.20.0/24, gateway: 192.168.20.254 }] } }
-  enlace-bk: { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-enlace-bk, com.docker.network.bridge.inhibit_ipv4: "true" }, ipam: { config: [{ subnet: 192.168.10.0/24, gateway: 192.168.10.254 }] } }
-  backend:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-backend, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 192.168.11.0/24, gateway: 192.168.11.254 }] } }
   internet:  { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-internet, com.docker.network.bridge.inhibit_ipv4: "true" },  ipam: { config: [{ subnet: 192.0.2.0/24,    gateway: 192.0.2.254 }] } }
   gestion:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-gestion, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 172.31.255.0/24, gateway: 172.31.255.254 }] } }
   rita:      { driver: bridge, internal: true }

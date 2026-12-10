@@ -4,7 +4,7 @@
 [DEFAULT]
 backend   = polling
 banaction = nftables-forward
-ignoreip  = 127.0.0.1/8 192.168.20.0/24 192.168.11.0/24
+ignoreip  = 127.0.0.1/8 192.168.20.0/24
 
 [suricata-ibertex]
 enabled  = true

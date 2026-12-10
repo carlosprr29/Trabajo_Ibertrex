@@ -1,12 +1,12 @@
 #!/usr/sbin/nft -f
 # Firewall perimetral del CPD (sustituye al firewall comercial de la P7).
-# Interfaces: wan (red del ISP), frontend (DMZ), enlace (hacia fw-backend),
+# Interfaces: wan (red del ISP, hacia las sedes), frontend (DMZ),
 #             inet (Internet), gestion (solo para la API local de CrowdSec).
 # La salida a Internet de las sedes está centralizada en el CPD.
 
 define SEDES      = { 192.168.50.0/24, 192.168.70.0/24 }
 define APACHE     = 192.168.20.10
-define MYSQL      = 192.168.11.2
+define VOIP       = 192.168.20.11
 define IP_PUBLICA = 192.0.2.1
 
 table inet filtro
@@ -25,18 +25,17 @@ table inet filtro {
         ct state established,related accept
         ct state invalid drop
 
-        # Sedes -> web de la DMZ (virtualhosts sede1, sede2) y ping de pruebas
-        iifname "wan" oifname "frontend" ip saddr $SEDES ip daddr $APACHE tcp dport { 80, 443 } accept
+        # Sedes -> DMZ: web (virtualhosts sede1, sede2), VoIP (SIP) y ping de pruebas
+        iifname "wan" oifname "frontend" ip saddr $SEDES ip daddr $APACHE tcp dport 80 accept
+        iifname "wan" oifname "frontend" ip saddr $SEDES ip daddr $VOIP meta l4proto { tcp, udp } th dport 5060 accept
         iifname "wan" oifname "frontend" ip saddr $SEDES icmp type echo-request accept
 
-        # Sedes -> Internet (salida centralizada)
-        iifname "wan" oifname "inet" ip saddr $SEDES accept
+        # Sedes -> Internet: solo web y DNS (P7, ejercicio propuesto 7.1)
+        iifname "wan" oifname "inet" ip saddr $SEDES tcp dport { 80, 443 } accept
+        iifname "wan" oifname "inet" ip saddr $SEDES udp dport 53 accept
 
         # Internet -> web publicada (DNAT, P7 apartado 4.2)
         iifname "inet" oifname "frontend" ip daddr $APACHE tcp dport 80 ct status dnat accept
-
-        # Apache -> MySQL del backend (P7 apartado 5.1)
-        iifname "frontend" oifname "enlace" ip saddr $APACHE ip daddr $MYSQL tcp dport 3306 accept
 
         counter comment "descartado por politica"
     }
