@@ -30,7 +30,9 @@ Laboratorio reproducible en Docker para el **Trabajo 5 (Detección y respuesta d
 
 No se incluyen las sedes 3 y 4, el backend (MySQL) ni el puesto del administrador de la P7: no forman parte del escenario reducido de Ibertex.
 
-**Decisión de diseño:** la salida a Internet de las sedes está centralizada en el CPD. Por eso un único punto de captura, la interfaz `wan` de `fw-dc`, ve tanto el escaneo de la Sede 1 hacia la DMZ como el beaconing de la Sede 2 hacia Internet.
+**Puntos de captura:**
+- **WAN del CPD** (`zeek`, `suricata`, comparten la red de `fw-dc` y escuchan en `wan`). La salida a Internet de las sedes está centralizada en el CPD, así que aquí se ve tanto el escaneo de la sede central hacia la DMZ como el beaconing de la delegación hacia Internet.
+- **LAN de la sede central** (`zeek-lan`, escucha en el bridge `ibx-lan-sede1` del host, como un puerto espejo del switch). Cubre el escaneo del atacante contra su propia LAN, que no pasa por ningún firewall.
 
 ### Políticas de firewall (nftables)
 - **fw-sede1 / fw-sede2** (P7, ejercicio 5.2.1): la LAN puede salir y desde fuera no se puede iniciar ninguna conexión. Con `NAT_PAT=1` en `.env` se activa además el NAT PAT del ejercicio 5.2.4.
@@ -59,10 +61,12 @@ Las redes del laboratorio son `internal` y tienen `inhibit_ipv4`: el host no tie
 ## 4. Uso: nivel mínimo (Zeek + Suricata + RITA)
 
 ```bash
-# Escaneo desde el atacante (tipos: ping syn connect versiones udp lento sip)
-docker compose exec atacante /lab/scripts/escaneos.sh syn
+# Escaneo desde el atacante (sin argumentos muestra los tipos de la P5)
+docker compose exec atacante /lab/scripts/escaneos.sh syn                 # contra la DMZ
+docker compose exec atacante /lab/scripts/escaneos.sh syn 192.168.50.10   # dentro de su LAN
 cat datos/suricata/fast.log       # alertas de Suricata (reglas en sensores/suricata/local.rules)
-ls datos/zeek/                    # conn.log, http.log... en JSON
+ls datos/zeek/ datos/zeek-lan/    # conn.log, http.log... en JSON (WAN del CPD y LAN de la sede central)
+./scripts/deteccion-zeek.sh       # ¿qué escaneos detecta Zeek? -> datos/resultados/deteccion-zeek.csv
 ./scripts/rita.sh                 # importa datos/zeek en RITA -> datos/resultados/rita-ibertex.csv
 ```
 
@@ -113,6 +117,6 @@ datos/                  salida de sensores, capturas y resultados (no se version
 ```
 
 ## 8. Limitaciones conocidas
-- El tráfico entre sedes y el que no sale de la LAN de una sede no atraviesa el sensor del CPD.
+- El tráfico entre sedes no atraviesa ningún sensor. Dentro de las LAN solo se vigila la de la sede central.
 - Con `NAT_PAT=1`, el sensor ve la IP WAN del firewall de sede en lugar de la del equipo atacante. CrowdSec y fail2ban bloquearían entonces a **toda la sede**.
 - El beaconing es HTTP en claro y con un periodo corto, pensado para que la demostración sea rápida. Un C2 real usa TLS y periodos más largos.

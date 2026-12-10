@@ -260,6 +260,26 @@ services:
       - ./sensores/zeek:/config:ro
       - ./datos/zeek:/logs
 
+  # Segundo punto de captura: la LAN de la sede central, donde está la toma
+  # del atacante. Escucha en el bridge del host (ibx-lan-sede1), que hace de
+  # switch de la sede: equivale a un puerto espejo (SPAN). Con el bridge en
+  # modo promiscuo, el kernel entrega una copia de todas las tramas de la LAN.
+  zeek-lan:
+    profiles: [ndr]
+    image: zeek/zeek:${ZEEK_TAG:-lts}
+    container_name: ibertex-zeek-lan
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      SENSOR_IFACE: ibx-lan-sede1
+    entrypoint: ["/bin/sh", "/config/run-zeek.sh"]
+    volumes:
+      - ./sensores/zeek:/config:ro
+      - ./datos/zeek-lan:/logs
+    depends_on:
+      fw-sede1: { condition: service_healthy }
+    restart: unless-stopped
+
   suricata:
     <<: *sensor
     profiles: [ndr]
