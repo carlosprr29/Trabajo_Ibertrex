@@ -21,6 +21,9 @@ ATACANTE=${ATACANTE:-192.168.50.11}
 UMBRAL_PUERTOS=${UMBRAL_PUERTOS:-20}
 UMBRAL_HOSTS=${UMBRAL_HOSTS:-10}
 MARGEN=${MARGEN:-10}          # segundos añadidos al final de la ventana
+# La ventana de cada escaneo va de su inicio a su fin + MARGEN, pero nunca
+# pasa del inicio del escaneo siguiente: así dos escaneos seguidos no se
+# atribuyen las conexiones del otro.
 REG=datos/escaneos.log
 OUT=datos/resultados/deteccion-zeek.csv
 
@@ -30,16 +33,21 @@ echo "inicio;tipo;objetivo;sensor;conexiones;equipos;destinos;estados;detectado"
 printf '%-20s %-11s %-16s %-8s %6s %7s %8s  %-26s %s\n' \
     INICIO TIPO OBJETIVO SENSOR CONEX EQUIPOS DESTINOS ESTADOS DETECTADO
 
-while IFS=';' read -r ini fin tipo obj _; do
+mapfile -t LINEAS < "$REG"
+for i in "${!LINEAS[@]}"; do
+    IFS=';' read -r ini fin tipo obj _ <<< "${LINEAS[$i]}"
+    sig=""
+    if [ $((i+1)) -lt ${#LINEAS[@]} ]; then sig=${LINEAS[$((i+1))]%%;*}; fi
     for sensor in zeek zeek-lan; do
         f="datos/$sensor/conn.log"
         [ -s "$f" ] || continue
         IFS=$'\t' read -r n h p e d < <(jq -rs \
-            --arg a "$ATACANTE" --arg ini "$ini" --arg fin "$fin" \
+            --arg a "$ATACANTE" --arg ini "$ini" --arg fin "$fin" --arg sig "$sig" \
             --argjson m "$MARGEN" --argjson up "$UMBRAL_PUERTOS" --argjson uh "$UMBRAL_HOSTS" '
             ($ini | fromdateiso8601) as $t0
-            | (($fin | fromdateiso8601) + $m) as $t1
-            | [ .[] | select(."id.orig_h" == $a and .ts >= $t0 and .ts <= $t1) ] as $c
+            | ([ ($fin | fromdateiso8601) + $m,
+                 (if $sig == "" then infinite else ($sig | fromdateiso8601) end) ] | min) as $t1
+            | [ .[] | select(."id.orig_h" == $a and .ts >= $t0 and .ts < $t1) ] as $c
             | ($c | length) as $n
             | ([ $c[] | ."id.resp_h" ] | unique | length) as $h
             | ([ $c[] | "\(."id.resp_h"):\(."id.resp_p")/\(.proto)" ] | unique | length) as $p
@@ -49,7 +57,7 @@ while IFS=';' read -r ini fin tipo obj _; do
         printf '%-20s %-11s %-16s %-8s %6s %7s %8s  %-26s %s\n' "$ini" "$tipo" "$obj" "$sensor" "$n" "$h" "$p" "$e" "$d"
         echo "$ini;$tipo;$obj;$sensor;$n;$h;$p;$e;$d" >> "$OUT"
     done
-done < "$REG"
+done
 echo
 echo "Criterio: detectado si >= $UMBRAL_PUERTOS destinos o >= $UMBRAL_HOSTS equipos distintos desde $ATACANTE."
 echo "Resultado guardado en $OUT"

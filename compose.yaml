@@ -112,6 +112,8 @@ services:
     environment:
       ROUTES: "default via 192.168.50.1"
       SEDE: sede1
+      # Navegación irregular por Internet (control negativo para RITA)
+      EXTERNA: http://192.0.2.80/
     command: ["/lab/scripts/trafico-legitimo.sh"]
     extra_hosts: ["sede1:192.168.20.10"]
     depends_on: { fw-sede1: { condition: service_healthy } }
@@ -149,6 +151,10 @@ services:
     environment:
       ROUTES: "default via 192.168.70.1"
       SEDE: sede2
+      # Servicio legítimo periódico, como un agente de actualizaciones
+      # (prueba de falso positivo para RITA)
+      PERIODICO: http://192.0.2.80/
+      INTERVALO_PERIODICO: "60"
     command: ["/lab/scripts/trafico-legitimo.sh"]
     extra_hosts: ["sede2:192.168.20.10"]
     depends_on: { fw-sede2: { condition: service_healthy } }
@@ -247,6 +253,20 @@ services:
     networks:
       internet: { ipv4_address: 192.0.2.100 }
 
+  # Web corriente de Internet: destino del tráfico legítimo hacia fuera.
+  # Sirve de grupo de control para RITA frente al C2.
+  web-externa:
+    <<: *equipo
+    container_name: ibertex-web-externa
+    hostname: web-externa
+    environment:
+      ROUTES: "default via 192.0.2.1"
+    command: ["python3", "-m", "http.server", "80", "--directory", "/srv/web"]
+    volumes:
+      - ./servicios/web-externa:/srv/web:ro
+    networks:
+      internet: { ipv4_address: 192.0.2.80 }
+
   # --------------------------------------------- SENSORES (perfil "ndr")
   # Comparten el espacio de red de fw-dc y escuchan en su interfaz "wan":
   # ven todo lo que entra al CPD o sale a Internet desde las sedes.
@@ -322,6 +342,10 @@ services:
       - ./rita/http_extensions_list.csv:/etc/rita/http_extensions_list.csv:ro
       - ./rita/rita.env:/.env:ro
       - ./datos/zeek:/logs:ro
+    # RITA exige que exista su carpeta de listas propias de amenazas, aunque
+    # esté vacía (no usamos listas: el laboratorio no tiene Internet real).
+    tmpfs:
+      - /etc/rita/threat_intel_feeds
     networks: [rita]
 
   # ---------------------------------------------- CROWDSEC (perfil "crowdsec")

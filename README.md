@@ -16,7 +16,7 @@ Laboratorio reproducible en Docker para el **Trabajo 5 (Detección y respuesta d
                                           │     │
    DMZ 192.168.20.0/24 (.1) ──────────────┘     └── Internet 192.0.2.0/24 (.1)
      apache .10 (vhosts sede1, sede2)                 c2 .100 (TEST-NET-1)
-     voip   .11 (Asterisk, extensión 100)
+     voip   .11 (Asterisk, extensión 100)                web-externa .80 (web normal)
 ```
 
 | Escenario Ibertex | En este laboratorio | Comentario |
@@ -25,7 +25,7 @@ Laboratorio reproducible en Docker para el **Trabajo 5 (Detección y respuesta d
 | Delegación | Sede 2 de la P7: `fw-sede2`, `cliente-sede2`, `beacon` | WAN 192.168.60.0/24, LAN 192.168.70.0/24. |
 | Firewall | `fw-dc` (Linux + nftables) | Sustituye al firewall comercial de la P7. |
 | DMZ: web y VoIP | `apache` (.10) y `voip` (Asterisk, .11) | Mismas IP que el frontend de la P7. |
-| Internet | Red `internet` 192.0.2.0/24 con `c2` | Destino del beaconing simulado. |
+| Internet | Red `internet` 192.0.2.0/24 con `c2` y `web-externa` | `c2` (.100) es el destino del beaconing; `web-externa` (.80) el del tráfico legítimo hacia fuera. |
 | Tránsito entre sedes y CPD | Un único router `isp` | Simplifica los routers Red-ISP-1…5 de la P7. |
 
 No se incluyen las sedes 3 y 4, el backend (MySQL) ni el puesto del administrador de la P7: no forman parte del escenario reducido de Ibertex.
@@ -71,6 +71,7 @@ ls datos/zeek/ datos/zeek-lan/    # conn.log, http.log... en JSON (WAN del CPD y
 ```
 
 - **Verdad de referencia:** cada escaneo queda anotado en `datos/escaneos.log` con su hora de inicio y de fin, para cruzarlo con las alertas y calcular la tasa de detección.
+- **Tráfico legítimo hacia Internet (control para RITA):** `cliente-sede1` visita `web-externa` de forma irregular, y `cliente-sede2` la consulta cada 60 s exactos, como un agente de actualizaciones (prueba de falso positivo).
 - **Beaconing:** el contenedor `beacon` (192.168.70.11) hace un GET a `http://192.0.2.100/` cada `BEACON_INTERVAL` segundos, más un jitter aleatorio de 0 a `BEACON_JITTER` segundos (10 y 2 s por defecto, configurables en `.env`).
 - **Captura de 60 s en la WAN del CPD** (queda en `datos/pcap/`):
   ```bash
