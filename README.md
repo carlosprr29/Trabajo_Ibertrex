@@ -39,10 +39,11 @@ No se incluyen las sedes 3 y 4, el backend (MySQL) ni el puesto del administrado
 - **fw-dc**: las sedes acceden a la web (Apache 80/tcp), a la VoIP (Asterisk 5060/udp y tcp) y hacen ping a la DMZ. Hacia Internet solo pueden usar web y DNS (80 y 443/tcp, 53/udp; P7, ejercicio propuesto 7.1). Desde Internet solo se llega a Apache:80, mediante DNAT sobre 192.0.2.1 (P7, apartado 4.2). Todo lo demás se descarta.
 
 ## 2. Requisitos
-- Linux (probado en Kali) con Docker Engine y el plugin Compose v2.
-- Conexión a Internet **solo durante la construcción** de las imágenes y la primera descarga del hub de CrowdSec.
-- RAM orientativa: unos 2 GB para la topología con los sensores, y unos 2 GB más con RITA y ClickHouse.
-- Usuario con permiso para usar Docker (grupo `docker`).
+- Linux (probado en Kali 2025 con 6 núcleos y 10 GB de RAM) con Docker Engine y el plugin Compose v2.
+- Usuario con permiso para usar Docker (grupo `docker`) y `jq` en el host (lo usan los scripts de detección).
+- Conexión a Internet para construir las imágenes y descargar las de terceros, la primera vez que arranca CrowdSec (colección del hub) y la primera vez que se usa el triaje (modelo de Ollama, 2,5 GB). Después, el laboratorio funciona sin Internet.
+- RAM orientativa: unos 2 GB para la topología con los sensores; unos 2 GB más con RITA y ClickHouse; unos 3,5 GB más con Ollama durante el triaje.
+- Disco: unos 15 GB con todos los perfiles (imágenes, base de datos de RITA y modelo de Ollama).
 
 ## 3. Despliegue (un solo comando)
 
@@ -64,11 +65,13 @@ docker compose exec atacante /lab/scripts/escaneos.sh syn                 # cont
 docker compose exec atacante /lab/scripts/escaneos.sh syn 192.168.50.10   # dentro de su LAN
 cat datos/suricata/fast.log       # alertas de Suricata (reglas en sensores/suricata/local.rules)
 ls datos/zeek/ datos/zeek-lan/    # conn.log, http.log... en JSON (WAN del CPD y LAN de la sede central)
+./scripts/campana.sh              # campaña completa de la memoria: 2 escaneos en la LAN y 19 contra la DMZ (~30 min)
 ./scripts/deteccion-zeek.sh       # ¿qué escaneos detecta Zeek? -> datos/resultados/deteccion-zeek.csv
 ./scripts/deteccion-suricata.sh   # ¿qué escaneos detecta Suricata? -> datos/resultados/deteccion-suricata.csv
 ./scripts/rita.sh                 # importa datos/zeek en RITA -> datos/resultados/rita-ibertex.csv
 ```
 
+- **Registros de Zeek:** Zeek vuelve a escribir sus registros desde cero cada vez que arranca su contenedor. Para analizar con RITA o con el triaje varias horas de tráfico, no reinicies el laboratorio entre medias (o copia antes `datos/zeek/`).
 - **Verdad de referencia:** cada escaneo queda anotado en `datos/escaneos.log` con su hora de inicio y de fin, para cruzarlo con las alertas y calcular la tasa de detección.
 - **Tráfico legítimo hacia Internet (control para RITA):** `cliente-sede1` visita `web-externa` de forma irregular, y `cliente-sede2` la consulta cada 60 s exactos, como un agente de actualizaciones (prueba de falso positivo).
 - **Beaconing:** el contenedor `beacon` (192.168.70.11) hace un GET a `http://192.0.2.100/` cada `BEACON_INTERVAL` segundos, más un jitter aleatorio de 0 a `BEACON_JITTER` segundos (10 y 2 s por defecto, configurables en `.env`).
@@ -103,6 +106,7 @@ docker exec ibertex-crowdsec cscli decisions delete --ip 192.168.50.11   # desbl
 ### fail2ban (perfil `fail2ban`)
 
 ```bash
+# Las tres pruebas de la memoria (escaneo, falso positivo y señuelos): ./scripts/escenario-triaje.sh
 docker compose --profile crowdsec stop crowdsec crowdsec-bouncer   # si CrowdSec estaba en marcha
 COMPOSE_PROFILES=ndr,fail2ban docker compose up -d
 docker exec ibertex-fail2ban fail2ban-client status suricata-ibertex   # coincidencias y bloqueos
@@ -126,17 +130,20 @@ Un LLM local (Ollama) resume y clasifica las alertas de Suricata. `ia/triaje.py`
 
 ```bash
 COMPOSE_PROFILES=ndr,ia docker compose up -d                 # laboratorio + Ollama (0.40.21)
+./scripts/escenario-triaje.sh                                 # escaneo SYN, 30 conexiones del cliente y señuelos (~1 min)
 docker compose run --rm triaje --ultimos 10 --solo-resumen    # el resumen que recibirá el modelo
 docker compose run --rm triaje --ultimos 10                   # triaje (descarga el modelo la primera vez, 2,5 GB)
-docker compose run --rm triaje --desde 2026-12-11T09:00 --hasta 2026-12-11T09:10 --prompt v2 --repeticiones 5
+docker compose run --rm triaje --ultimos 10 --prompt v2 --repeticiones 5
 docker compose run --rm --entrypoint python3 triaje /ia/verificar.py
 ```
+
+Para que todas las repeticiones reciban exactamente el mismo resumen, usa una ventana fija en lugar de `--ultimos` (horas en UTC, por ejemplo `--desde 2026-12-11T09:00 --hasta 2026-12-11T09:10`, que es la del experimento de la memoria).
 
 - **Modelo**: `qwen3:4b-instruct-2507-q4_K_M` (`OLLAMA_MODELO` en `.env`). La etiqueta `qwen3:4b` es la variante *thinking*, que razona antes de responder y en CPU tarda minutos por respuesta.
 - **Instrucciones**: `v1` (reglas básicas) y `v2` (añade el significado de los estados de Zeek, cuándo salta la regla de Suricata y cómo se ve un escaneo con señuelos). Las dos están en `triaje.py`.
 - **Resultados**: cada ejecución se guarda en `datos/resultados/triaje-<versión>-<fecha>.json` con el modelo, las instrucciones, el resumen, la respuesta y los tokens y tiempos; la verificación, en `datos/resultados/verificacion.csv`.
 - **Redes**: Ollama usa la red `hub` solo para descargar el modelo; el contenedor de triaje está únicamente en la red interna `ia`.
-- `verdad.json` describe el escenario de prueba (escaneo SYN, 30 conexiones del cliente y escaneo con señuelos). Para otro escenario hay que escribir su propia verdad.
+- `verdad.json` describe el escenario de `scripts/escenario-triaje.sh`. Para otro escenario hay que escribir su propia verdad.
 - Antes de usar el modelo conviene parar lo que no haga falta (`docker compose --profile rita stop clickhouse`): necesita unos 3,3 GB de RAM.
 
 ## 7. Parar y limpiar
@@ -159,7 +166,7 @@ sensores/               configuración de Zeek y reglas de Suricata
 respuesta/              CrowdSec (acquis, lista blanca, bouncer) y fail2ban (jail, filtro, acción)
 ia/                     triaje con LLM (triaje.py), verificación (verificar.py) y verdad de referencia
 rita/                   configuración de RITA v5.1.2 (sin feeds online ni update check)
-scripts/                beaconing, tráfico legítimo, escaneos, RITA, limpieza de datos
+scripts/                beaconing, tráfico legítimo, escaneos, campaña, escenario de pruebas, detección, RITA, limpieza
 tests/conectividad.sh   matriz de accesos esperados
 datos/                  salida de sensores, capturas y resultados (no se versiona)
 ```

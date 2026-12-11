@@ -1,2 +1,6 @@
 datos/*
 !datos/.gitkeep
+!datos/resultados/
+datos/resultados/*
+!datos/resultados/.gitkeep
+ia/__pycache__/
