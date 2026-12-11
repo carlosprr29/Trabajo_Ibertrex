@@ -56,8 +56,6 @@ El primer servicio que arranca, `preparar-host`, es un contenedor de un solo uso
 
 Las redes del laboratorio son `internal` y tienen `inhibit_ipv4`: el host no tiene IP en ellas, no forma parte del laboratorio y no hay salida real a Internet.
 
-Las redes del laboratorio son `internal` y tienen `inhibit_ipv4`: el host no tiene IP en ellas, no forma parte del laboratorio y no hay salida real a Internet.
-
 ## 4. Uso: nivel mínimo (Zeek + Suricata + RITA)
 
 ```bash
@@ -67,6 +65,7 @@ docker compose exec atacante /lab/scripts/escaneos.sh syn 192.168.50.10   # dent
 cat datos/suricata/fast.log       # alertas de Suricata (reglas en sensores/suricata/local.rules)
 ls datos/zeek/ datos/zeek-lan/    # conn.log, http.log... en JSON (WAN del CPD y LAN de la sede central)
 ./scripts/deteccion-zeek.sh       # ¿qué escaneos detecta Zeek? -> datos/resultados/deteccion-zeek.csv
+./scripts/deteccion-suricata.sh   # ¿qué escaneos detecta Suricata? -> datos/resultados/deteccion-suricata.csv
 ./scripts/rita.sh                 # importa datos/zeek en RITA -> datos/resultados/rita-ibertex.csv
 ```
 
@@ -82,16 +81,44 @@ ls datos/zeek/ datos/zeek-lan/    # conn.log, http.log... en JSON (WAN del CPD y
 
 ## 5. Uso: ampliación (bloqueo automático)
 
+CrowdSec y fail2ban leen las mismas alertas (las de prioridad 1 de Suricata en `eve.json`) y bloquean en el mismo sitio (`fw-dc`, cadenas *input* y *forward*), para poder compararlos. **No deben funcionar a la vez**: se usa una y, antes de pasar a la otra, se para la primera.
+
+### CrowdSec (perfil `crowdsec`)
+
 ```bash
-COMPOSE_PROFILES=ndr,crowdsec docker compose up -d     # o ndr,fail2ban (no los dos a la vez)
-docker compose exec atacante /lab/scripts/escaneos.sh syn
-docker exec ibertex-crowdsec cscli decisions list       # bloqueos de CrowdSec
-docker exec ibertex-fail2ban fail2ban-client status suricata-ibertex   # bloqueos de fail2ban
+COMPOSE_PROFILES=ndr,crowdsec docker compose up -d
+docker exec ibertex-crowdsec cscli bouncers list          # el bouncer fw_dc debe aparecer como válido
+docker compose exec atacante /lab/scripts/escaneos.sh syn 192.168.20.10
+docker exec ibertex-crowdsec cscli alerts list            # historial de detecciones
+docker exec ibertex-crowdsec cscli decisions list         # bloqueos activos (4 h)
+docker exec ibertex-fw-dc nft list table ip crowdsec      # la lista de IP en el firewall
+docker exec ibertex-crowdsec cscli decisions delete --ip 192.168.50.11   # desbloquear (o --all)
 ```
 
-- **CrowdSec** lee el `eve.json` de Suricata (colección `crowdsecurity/suricata`) y publica las decisiones en su API local. La API central (CAPI) está desactivada (`DISABLE_ONLINE_API=true`).
-- **Bouncer nftables:** el contenedor `crowdsec-bouncer` comparte el espacio de red de `fw-dc` y engancha las cadenas **input y forward**.
-- **fail2ban** usa la misma fuente (alertas de severidad 1 de Suricata) y el mismo punto de bloqueo (tabla `inet f2b`, hooks forward e input).
+- El agente usa la colección `crowdsecurity/suricata`. Su escenario `suricata-major-severity` bloquea con **una** alerta de prioridad 1 (TCP); `profiles.yaml` fija el bloqueo en 4 horas.
+- El bouncer (`crowdsec-bouncer`) comparte la red de `fw-dc`, consulta la API local cada 5 s y crea su propia tabla `ip crowdsec`.
+- **Lista blanca:** la imagen trae `crowdsecurity/whitelists`, que ignora todas las IP privadas (192.168.0.0/16 incluida) y por tanto al atacante interno. `compose.yaml` la quita (`DISABLE_PARSERS`) y monta `respuesta/crowdsec/lista-blanca.yaml`, que solo protege 127.0.0.0/8 y la DMZ (192.168.20.0/24), igual que el `ignoreip` de fail2ban.
+- La API central de CrowdSec está desactivada (`DISABLE_ONLINE_API=true`).
+
+### fail2ban (perfil `fail2ban`)
+
+```bash
+docker compose --profile crowdsec stop crowdsec crowdsec-bouncer   # si CrowdSec estaba en marcha
+COMPOSE_PROFILES=ndr,fail2ban docker compose up -d
+docker exec ibertex-fail2ban fail2ban-client status suricata-ibertex   # coincidencias y bloqueos
+docker logs ibertex-fail2ban 2>&1 | grep -E "Found|Ban"               # hora exacta de cada bloqueo
+docker exec ibertex-fw-dc nft list table inet f2b
+docker exec ibertex-fail2ban fail2ban-client set suricata-ibertex unbanip 192.168.50.11   # o: unban --all
+```
+
+- **Cárcel** (`jail.local`): 1 coincidencia en 60 s bloquea 600 s; no bloquea nunca 127.0.0.0/8 ni la DMZ. Apaga la cárcel `sshd` que activa el paquete de Debian, porque en el contenedor no hay SSH y fail2ban no arrancaría.
+- **Filtro** (`filter.d/suricata-ibertex.conf`): alertas con `"severity":1`. No empieza por `timestamp` porque fail2ban recorta la fecha de la línea antes de aplicar el patrón. Para probarlo sin bloquear a nadie:
+  ```bash
+  docker run --rm --entrypoint fail2ban-regex -v "$PWD/datos/suricata:/var/log/suricata:ro" \
+    -v "$PWD/respuesta/fail2ban/filter.d/suricata-ibertex.conf:/filtro.conf:ro" \
+    ibertex/fw:2.0 /var/log/suricata/eve.json /filtro.conf
+  ```
+- **Acción** (`action.d/nftables-forward.conf`): crea la tabla `inet f2b` con el conjunto `baneadas` y lo aplica en *forward* e *input*.
 
 ## 6. Parar y limpiar
 
@@ -110,7 +137,7 @@ docker/                 Dockerfile (targets equipo, fw, web) y lab-init.sh
 red/nft/                políticas nftables de cada firewall
 servicios/              web (virtualhosts), voip (Asterisk) y c2
 sensores/               configuración de Zeek y reglas de Suricata
-respuesta/              CrowdSec (acquis y bouncer) y fail2ban (jail, filtro, acción)
+respuesta/              CrowdSec (acquis, lista blanca, bouncer) y fail2ban (jail, filtro, acción)
 rita/                   configuración de RITA v5.1.2 (sin feeds online ni update check)
 scripts/                beaconing, tráfico legítimo, escaneos, RITA, limpieza de datos
 tests/conectividad.sh   matriz de accesos esperados
@@ -120,4 +147,6 @@ datos/                  salida de sensores, capturas y resultados (no se version
 ## 8. Limitaciones conocidas
 - El tráfico entre sedes no atraviesa ningún sensor. Dentro de las LAN solo se vigila la de la sede central.
 - Con `NAT_PAT=1`, el sensor ve la IP WAN del firewall de sede en lugar de la del equipo atacante. CrowdSec y fail2ban bloquearían entonces a **toda la sede**.
+- CrowdSec y fail2ban bloquean con una sola alerta de prioridad 1: un cliente que abre unas 30 conexiones web seguidas queda bloqueado (falso positivo), y un escaneo con señuelos (`nmap -D`) hace bloquear IP inocentes de la misma LAN.
+- El bloqueo se aplica en `fw-dc`: no impide que el atacante escanee su propia LAN, porque ese tráfico no pasa por ningún firewall.
 - El beaconing es HTTP en claro y con un periodo corto, pensado para que la demostración sea rápida. Un C2 real usa TLS y periodos más largos.

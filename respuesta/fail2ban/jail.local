@@ -6,6 +6,12 @@ backend   = polling
 banaction = nftables-forward
 ignoreip  = 127.0.0.1/8 192.168.20.0/24
 
+# El paquete de Debian activa la cárcel sshd en jail.d/defaults-debian.conf.
+# En este contenedor no hay SSH ni auth.log, así que esa cárcel impide
+# arrancar a fail2ban. jail.local se lee después de jail.d/*.conf y la apaga.
+[sshd]
+enabled = false
+
 [suricata-ibertex]
 enabled  = true
 filter   = suricata-ibertex

@@ -1,0 +1,11 @@
+# Lista blanca de CrowdSec para Ibertex. Sustituye a crowdsecurity/whitelists,
+# que ignoraba todas las redes privadas y, con ellas, al atacante interno.
+# Protege lo mismo que el ignoreip de fail2ban: el propio equipo y la DMZ,
+# para que un falso positivo no deje Apache o la centralita sin servicio.
+name: ibertex/lista-blanca
+description: "No bloquear el propio equipo ni los servidores de la DMZ"
+whitelist:
+  reason: "servidores de Ibertex"
+  cidr:
+    - "127.0.0.0/8"
+    - "192.168.20.0/24"

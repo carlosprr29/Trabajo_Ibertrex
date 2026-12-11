@@ -357,10 +357,16 @@ services:
     container_name: ibertex-crowdsec
     environment:
       COLLECTIONS: "crowdsecurity/suricata"
+      # La lista blanca por defecto ignora todas las IP privadas (192.168.0.0/16
+      # incluida), así que nunca bloquearía a un atacante interno. Se quita y se
+      # sustituye por lista-blanca.yaml, que solo protege lo mismo que el
+      # ignoreip de fail2ban.
+      DISABLE_PARSERS: "crowdsecurity/whitelists"
       DISABLE_ONLINE_API: "true"
       BOUNCER_KEY_fw_dc: ${CROWDSEC_BOUNCER_KEY:?define CROWDSEC_BOUNCER_KEY en .env}
     volumes:
       - ./respuesta/crowdsec/acquis.yaml:/etc/crowdsec/acquis.d/suricata.yaml:ro
+      - ./respuesta/crowdsec/lista-blanca.yaml:/etc/crowdsec/parsers/s02-enrich/ibertex-lista-blanca.yaml:ro
       - ./datos/suricata:/var/log/suricata:ro
       - crowdsec-db:/var/lib/crowdsec/data
       - crowdsec-config:/etc/crowdsec
