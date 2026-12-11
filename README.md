@@ -130,7 +130,7 @@ Un LLM local (Ollama) resume y clasifica las alertas de Suricata. `ia/triaje.py`
 
 ```bash
 COMPOSE_PROFILES=ndr,ia docker compose up -d                 # laboratorio + Ollama (0.40.21)
-./scripts/escenario-triaje.sh                                 # escaneo SYN, 30 conexiones del cliente y señuelos (~1 min)
+./scripts/escenario-triaje.sh                                 # escaneo SYN, 30 conexiones del cliente y señuelos (~2 min)
 docker compose run --rm triaje --ultimos 10 --solo-resumen    # el resumen que recibirá el modelo
 docker compose run --rm triaje --ultimos 10                   # triaje (descarga el modelo la primera vez, 2,5 GB)
 docker compose run --rm triaje --ultimos 10 --prompt v2 --repeticiones 5
