@@ -120,33 +120,54 @@ docker exec ibertex-fail2ban fail2ban-client set suricata-ibertex unbanip 192.16
   ```
 - **Acción** (`action.d/nftables-forward.conf`): crea la tabla `inet f2b` con el conjunto `baneadas` y lo aplica en *forward* e *input*.
 
-## 6. Parar y limpiar
+## 6. Uso: excelencia (triaje de alertas con un LLM local)
+
+Un LLM local (Ollama) resume y clasifica las alertas de Suricata. `ia/triaje.py` prepara antes, sin IA, un resumen por IP de origen con las alertas y lo que Zeek vio de esa IP; el modelo solo recibe ese resumen, nunca los registros en bruto. `ia/verificar.py` compara cada respuesta con la verdad de referencia (`ia/verdad.json`) y con una regla fija sin IA.
+
+```bash
+COMPOSE_PROFILES=ndr,ia docker compose up -d                 # laboratorio + Ollama (0.40.21)
+docker compose run --rm triaje --ultimos 10 --solo-resumen    # el resumen que recibirá el modelo
+docker compose run --rm triaje --ultimos 10                   # triaje (descarga el modelo la primera vez, 2,5 GB)
+docker compose run --rm triaje --desde 2026-12-11T09:00 --hasta 2026-12-11T09:10 --prompt v2 --repeticiones 5
+docker compose run --rm --entrypoint python3 triaje /ia/verificar.py
+```
+
+- **Modelo**: `qwen3:4b-instruct-2507-q4_K_M` (`OLLAMA_MODELO` en `.env`). La etiqueta `qwen3:4b` es la variante *thinking*, que razona antes de responder y en CPU tarda minutos por respuesta.
+- **Instrucciones**: `v1` (reglas básicas) y `v2` (añade el significado de los estados de Zeek, cuándo salta la regla de Suricata y cómo se ve un escaneo con señuelos). Las dos están en `triaje.py`.
+- **Resultados**: cada ejecución se guarda en `datos/resultados/triaje-<versión>-<fecha>.json` con el modelo, las instrucciones, el resumen, la respuesta y los tokens y tiempos; la verificación, en `datos/resultados/verificacion.csv`.
+- **Redes**: Ollama usa la red `hub` solo para descargar el modelo; el contenedor de triaje está únicamente en la red interna `ia`.
+- `verdad.json` describe el escenario de prueba (escaneo SYN, 30 conexiones del cliente y escaneo con señuelos). Para otro escenario hay que escribir su propia verdad.
+- Antes de usar el modelo conviene parar lo que no haga falta (`docker compose --profile rita stop clickhouse`): necesita unos 3,3 GB de RAM.
+
+## 7. Parar y limpiar
 
 ```bash
 docker compose --profile "*" down            # para todo, incluidos los perfiles
-docker compose --profile "*" down -v         # además borra los volúmenes (ClickHouse, CrowdSec)
+docker compose --profile "*" down -v         # además borra los volúmenes (ClickHouse, CrowdSec, modelo de Ollama)
 sudo ./scripts/limpiar-datos.sh              # borra datos/ (los ficheros los crean los contenedores como root)
 ```
 
-## 7. Estructura
+## 8. Estructura
 
 ```
-compose.yaml            topología, sensores y perfiles (ndr, rita, crowdsec, fail2ban)
+compose.yaml            topología, sensores y perfiles (ndr, rita, crowdsec, fail2ban, ia, triaje)
 .env                    perfiles por defecto, beaconing, NAT, versiones de imagen
 docker/                 Dockerfile (targets equipo, fw, web) y lab-init.sh
 red/nft/                políticas nftables de cada firewall
 servicios/              web (virtualhosts), voip (Asterisk) y c2
 sensores/               configuración de Zeek y reglas de Suricata
 respuesta/              CrowdSec (acquis, lista blanca, bouncer) y fail2ban (jail, filtro, acción)
+ia/                     triaje con LLM (triaje.py), verificación (verificar.py) y verdad de referencia
 rita/                   configuración de RITA v5.1.2 (sin feeds online ni update check)
 scripts/                beaconing, tráfico legítimo, escaneos, RITA, limpieza de datos
 tests/conectividad.sh   matriz de accesos esperados
 datos/                  salida de sensores, capturas y resultados (no se versiona)
 ```
 
-## 8. Limitaciones conocidas
+## 9. Limitaciones conocidas
 - El tráfico entre sedes no atraviesa ningún sensor. Dentro de las LAN solo se vigila la de la sede central.
 - Con `NAT_PAT=1`, el sensor ve la IP WAN del firewall de sede en lugar de la del equipo atacante. CrowdSec y fail2ban bloquearían entonces a **toda la sede**.
 - CrowdSec y fail2ban bloquean con una sola alerta de prioridad 1: un cliente que abre unas 30 conexiones web seguidas queda bloqueado (falso positivo), y un escaneo con señuelos (`nmap -D`) hace bloquear IP inocentes de la misma LAN.
 - El bloqueo se aplica en `fw-dc`: no impide que el atacante escanee su propia LAN, porque ese tráfico no pasa por ningún firewall.
 - El beaconing es HTTP en claro y con un periodo corto, pensado para que la demostración sea rápida. Un C2 real usa TLS y periodos más largos.
+- El triaje con LLM se ha medido en un solo escenario (4 IP) y 11 ejecuciones. El modelo acierta el 25 % (v1) y el 40 % (v2) de las clasificaciones, menos que la regla fija sin IA (50 %), y no detecta los señuelos. Sirve para redactar resúmenes, no para decidir ni para alimentar el bloqueo automático.

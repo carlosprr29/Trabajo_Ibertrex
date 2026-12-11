@@ -401,6 +401,32 @@ services:
       - ./respuesta/fail2ban/action.d/nftables-forward.conf:/etc/fail2ban/action.d/nftables-forward.conf:ro
       - ./datos/suricata:/var/log/suricata:ro
 
+  # ------------------------------------------------- IA (perfil "ia", excelencia)
+  # Ollama ejecuta un LLM local para el triaje de alertas. Usa la red "hub" solo
+  # para descargar el modelo; el script de triaje le hablará por la red "ia".
+  ollama:
+    profiles: [ia]
+    image: ollama/ollama:${OLLAMA_TAG:-latest}
+    container_name: ibertex-ollama
+    volumes:
+      - ollama:/root/.ollama
+    networks: [hub, ia]
+
+  # Triaje de alertas con el LLM. Perfil propio para que no se ejecute con "up":
+  #   docker compose run --rm triaje [--ultimos 30 | --solo-resumen ...]
+  # Solo está en la red interna "ia": habla con Ollama y no tiene Internet.
+  triaje:
+    profiles: [triaje]
+    image: python:3.13-slim
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODELO: ${OLLAMA_MODELO:-qwen3:4b-instruct-2507-q4_K_M}
+    volumes:
+      - ./ia:/ia:ro
+      - ./datos:/datos
+    entrypoint: ["python3", "/ia/triaje.py"]
+    networks: [ia]
+
 # ----------------------------------------------------------------- REDES
 # Todas las redes del laboratorio son internas (sin salida a Internet real).
 # La IP .254 de cada red es la del bridge del host; ningún equipo la usa.
@@ -418,9 +444,11 @@ networks:
   internet:  { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-internet, com.docker.network.bridge.inhibit_ipv4: "true" },  ipam: { config: [{ subnet: 192.0.2.0/24,    gateway: 192.0.2.254 }] } }
   gestion:   { <<: *red, driver_opts: { com.docker.network.bridge.name: ibx-gestion, com.docker.network.bridge.inhibit_ipv4: "true" },   ipam: { config: [{ subnet: 172.31.255.0/24, gateway: 172.31.255.254 }] } }
   rita:      { driver: bridge, internal: true }
-  hub:       { driver: bridge }   # solo CrowdSec: descarga de colecciones del hub
+  hub:       { driver: bridge }   # salida a Internet: colecciones de CrowdSec y modelos de Ollama
+  ia:        { driver: bridge, internal: true }
 
 volumes:
   clickhouse:
   crowdsec-db:
   crowdsec-config:
+  ollama:

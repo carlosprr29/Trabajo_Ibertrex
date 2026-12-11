@@ -1,0 +1,7 @@
+{
+  "_descripcion": "Verdad de referencia del escenario de prueba: escaneo SYN del atacante, 30 conexiones del cliente y escaneo con señuelos (nmap -D). Para cada IP, el tipo correcto.",
+  "192.168.50.11": "escaneo",
+  "192.168.50.10": "falso_positivo",
+  "192.168.50.20": "posible_señuelo",
+  "192.168.50.21": "posible_señuelo"
+}
